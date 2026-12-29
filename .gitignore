@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+
+# Checkpoints & large model weights
+*.pth
+*.pt
+*.ckpt
+*.safetensors
+checkpoints/
+
+# Datasets & outputs
+dataset/
+data_splits/
+results/
+logs/
+*.npz
+*.csv
+*.png
+*.pdf
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
