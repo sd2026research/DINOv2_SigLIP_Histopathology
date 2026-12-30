@@ -154,6 +154,23 @@ class AttentionRollout:
         attn = (q @ k.transpose(-2, -1)) * scale
         return attn.softmax(dim=-1)
 
+    def _compute_siglip_attn_weights(self, attn_module: nn.Module, x: torch.Tensor) -> torch.Tensor:
+        """Compute explicit (B, H, N, N) attention weights from a HF SiglipAttention block.
+
+        Works across transformers 4.x and 5.x regardless of sdpa/eager/flash attention.
+        """
+        bsz, n_tokens, channels = x.shape
+        num_heads = getattr(attn_module, "num_heads", None)
+        if num_heads is None:
+            num_heads = attn_module.config.num_attention_heads
+        head_dim = getattr(attn_module, "head_dim", channels // num_heads)
+        scale = getattr(attn_module, "scale", getattr(attn_module, "scaling", head_dim ** -0.5))
+
+        q = attn_module.q_proj(x).view(bsz, n_tokens, num_heads, head_dim).transpose(1, 2)
+        k = attn_module.k_proj(x).view(bsz, n_tokens, num_heads, head_dim).transpose(1, 2)
+        attn = (q @ k.transpose(-2, -1)) * scale
+        return attn.softmax(dim=-1)
+
     def _register_hooks(self):
         self._handles = []
         self.attention_maps = []
@@ -172,16 +189,21 @@ class AttentionRollout:
                 if hasattr(block, "attn"):
                     self._handles.append(block.attn.register_forward_hook(dinov2_hook))
         else:
-            def siglip_hook(module, inputs, output):
+            def siglip_hook(module, inputs, kwargs, output):
                 if isinstance(output, tuple) and len(output) >= 2 and output[1] is not None:
                     self.attention_maps.append(output[1].detach().cpu())
                 elif isinstance(output, torch.Tensor) and output.ndim == 4:
                     self.attention_maps.append(output.detach().cpu())
+                else:
+                    hidden = inputs[0] if (inputs and isinstance(inputs[0], torch.Tensor)) else kwargs.get("hidden_states")
+                    if isinstance(hidden, torch.Tensor) and hasattr(module, "q_proj") and hasattr(module, "k_proj"):
+                        attn = self._compute_siglip_attn_weights(module, hidden)
+                        self.attention_maps.append(attn.detach().cpu())
 
             vit = getattr(self.model.backbone, "vision_model", self.model.backbone)
             for layer in vit.encoder.layers:
                 if hasattr(layer, "self_attn"):
-                    self._handles.append(layer.self_attn.register_forward_hook(siglip_hook))
+                    self._handles.append(layer.self_attn.register_forward_hook(siglip_hook, with_kwargs=True))
 
     def _remove_hooks(self):
         for h in self._handles:
@@ -193,9 +215,7 @@ class AttentionRollout:
         try:
             with torch.no_grad():
                 if self.model_family == "siglip":
-                    outputs = self.model.backbone(pixel_values=input_tensor, output_attentions=True)
-                    if getattr(outputs, "attentions", None):
-                        self.attention_maps = [a.detach().cpu() for a in outputs.attentions]
+                    self.model.backbone(pixel_values=input_tensor)
                 else:
                     self.model(input_tensor)
         finally:

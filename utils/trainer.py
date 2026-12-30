@@ -176,7 +176,7 @@ def fit_model(
     weight_decay: float = 3.51e-4,
     label_smoothing: float = 0.129,
     warmup_epochs: int = 3,
-    patience: int = 12,
+    patience: int = 8,
     grad_clip: float = 1.0,
     use_amp: bool = True,
     device: str = "cuda",

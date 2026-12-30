@@ -113,7 +113,7 @@ class TrainingConfig:
 
     use_class_weights: bool = False
 
-    early_stopping_patience: int = 12
+    early_stopping_patience: int = 8
     early_stopping_metric: str = "val_auc"
 
     checkpoint_dir: str = "checkpoints"
