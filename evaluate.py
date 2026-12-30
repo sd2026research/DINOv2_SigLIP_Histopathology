@@ -11,7 +11,7 @@ from evaluation.metrics import (
     apply_temperature,
     compute_calibration_metrics,
     compute_classification_metrics,
-    fit_temperature_scaling,
+    fit_temperature_scaling_with_status,
     plot_confidence_distribution,
     plot_confusion_matrix,
     plot_pr_curves,
@@ -66,10 +66,11 @@ def main():
     cal_metrics = compute_calibration_metrics(y_true, y_probs, n_bins=cfg.evaluation.n_calibration_bins)
 
     temperature = 1.0
+    temp_converged = False
     cal_scaled = None
     if args.temp_scale:
         val_true, _, _, val_logits = run_inference(model, loaders["val"], device=args.device)
-        temperature = fit_temperature_scaling(val_logits, val_true)
+        temperature, temp_converged = fit_temperature_scaling_with_status(val_logits, val_true)
         probs_scaled = apply_temperature(y_logits, temperature)
         cal_scaled = compute_calibration_metrics(y_true, probs_scaled, n_bins=cfg.evaluation.n_calibration_bins)
         plot_reliability_diagram(
@@ -82,6 +83,7 @@ def main():
         "classification": cls_metrics,
         "calibration": cal_metrics,
         "temperature": temperature,
+        "temperature_converged": temp_converged,
         "calibration_temp_scaled": cal_scaled,
     }
     with open(out_dir / "test_metrics.json", "w", encoding="utf-8") as f:

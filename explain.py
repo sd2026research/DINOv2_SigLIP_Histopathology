@@ -1,4 +1,5 @@
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
@@ -65,17 +66,19 @@ def main():
 
     analyzer = EmbeddingAnalyzer(model, device=args.device)
     embeddings, labels = analyzer.extract(loaders["test"], normalize=True)
-    analyzer.plot_tsne(
-        embeddings, labels, out_dir / "tsne.png",
-        title=f"{args.model.upper()} Feature Space — t-SNE",
-        perplexity=cfg.evaluation.tsne_perplexity,
+    rep_metrics = analyzer.evaluate_representations(
+        embeddings=embeddings,
+        labels=labels,
+        out_dir=out_dir,
+        model_label=args.model.upper(),
+        tsne_perplexities=cfg.evaluation.tsne_perplexities,
+        umap_grid=cfg.evaluation.umap_grid,
+        umap_seeds=cfg.evaluation.umap_seeds,
+        trust_neighbors=cfg.evaluation.trustworthiness_n_neighbors,
+        run_umap=True,
     )
-    analyzer.plot_umap(
-        embeddings, labels, out_dir / "umap.png",
-        title=f"{args.model.upper()} Feature Space — UMAP",
-        n_neighbors=cfg.evaluation.umap_n_neighbors,
-        min_dist=cfg.evaluation.umap_min_dist,
-    )
+    with open(out_dir / "representation_metrics.json", "w", encoding="utf-8") as f:
+        json.dump(rep_metrics, f, indent=2)
 
     target_layer = get_gradcam_target_layer(model, args.model)
     gcam = GradCAMPlusPlus(model, target_layer)

@@ -1,5 +1,6 @@
 import json
 import random
+import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -203,6 +204,7 @@ def fit_model(
     best_epoch = 1
     best_state = None
     no_improve = 0
+    t_start = time.perf_counter()
 
     for epoch in range(epochs):
         scheduler.step(epoch)
@@ -244,6 +246,9 @@ def fit_model(
                 print(f"Early stopping at epoch {epoch + 1} (best epoch: {best_epoch}, val_auc: {best_auc:.5f})")
                 break
 
+    training_time_min = float((time.perf_counter() - t_start) / 60.0)
+    model._last_training_time_min = training_time_min
+
     if best_state is not None:
         model.load_state_dict(best_state)
 
@@ -251,6 +256,11 @@ def fit_model(
         plot_training_curves(history, best_epoch, curves_path, title=title)
         hist_json = curves_path.with_suffix(".json")
         with open(hist_json, "w", encoding="utf-8") as f:
-            json.dump({"best_epoch": best_epoch, "best_val_auc": best_auc, "history": history}, f, indent=2)
+            json.dump({
+                "best_epoch": best_epoch,
+                "best_val_auc": best_auc,
+                "training_time_min": round(training_time_min, 2),
+                "history": history,
+            }, f, indent=2)
 
     return model, history, best_epoch

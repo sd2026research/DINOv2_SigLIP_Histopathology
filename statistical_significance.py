@@ -117,6 +117,18 @@ def delong_roc_test(y_binary: np.ndarray, scores_a: np.ndarray, scores_b: np.nda
     p_val = float(2.0 * norm.sf(abs(z)))
     return float(aucs[0]), float(aucs[1]), float(z), p_val
 
+def holm_bonferroni(p_values: list) -> list:
+    """Apply Holm-Bonferroni step-down multiple-testing correction (Holm, 1979)."""
+    m = len(p_values)
+    order = np.argsort(p_values)
+    adjusted = np.empty(m, dtype=np.float64)
+    running_max = 0.0
+    for rank, idx in enumerate(order):
+        adj = min(1.0, (m - rank) * float(p_values[idx]))
+        running_max = max(running_max, adj)
+        adjusted[idx] = running_max
+    return adjusted.tolist()
+
 def mcnemar_test(preds_a: np.ndarray, preds_b: np.ndarray, y_true: np.ndarray) -> Dict:
     ca = preds_a == y_true
     cb = preds_b == y_true
@@ -157,6 +169,7 @@ def main():
 
     boot = paired_bootstrap_ci(y_true, probs_d, probs_s, n_bootstrap=args.n_bootstrap, seed=args.seed)
     delong_results = {}
+    raw_pvals = []
     for i, name in enumerate(SHORT_CLASSES):
         auc_d, auc_s, z_stat, p_val = delong_roc_test((y_true == i).astype(int), probs_d[:, i], probs_s[:, i])
         delong_results[name] = {
@@ -166,6 +179,12 @@ def main():
             "z_stat": z_stat,
             "p_value": p_val,
         }
+        raw_pvals.append(p_val)
+
+    holm_pvals = holm_bonferroni(raw_pvals)
+    for name, p_holm in zip(SHORT_CLASSES, holm_pvals):
+        delong_results[name]["p_value_holm"] = float(p_holm)
+        delong_results[name]["significant_holm_0_05"] = bool(p_holm < 0.05)
 
     mcnemar = mcnemar_test(preds_d, preds_s, y_true)
 
@@ -226,7 +245,10 @@ def main():
         ax.plot(fpr_d, tpr_d, color="#1E88E5", lw=2, label=f"DINOv2 (AUC={d_res['dinov2_auc']:.4f})")
         ax.plot(fpr_s, tpr_s, color="#E63946", lw=2, linestyle="--", label=f"SigLIP (AUC={d_res['siglip_auc']:.4f})")
         ax.plot([0, 1], [0, 1], "k:", lw=1)
-        ax.set_title(f"{name} OvR ROC (p={d_res['p_value']:.2e})", fontweight="bold")
+        ax.set_title(
+            f"{name} OvR ROC (raw p={d_res['p_value']:.4f}, Holm p={d_res['p_value_holm']:.4f})",
+            fontweight="bold",
+        )
         ax.set_xlabel("False Positive Rate")
         ax.set_ylabel("True Positive Rate")
         ax.legend(loc="lower right", fontsize=8)

@@ -23,7 +23,7 @@ def parse_args():
     p.add_argument("--batch_size", type=int, default=cfg.training.batch_size)
     p.add_argument("--num_workers", type=int, default=cfg.data.num_workers)
     p.add_argument("--n_blocks", type=int, default=cfg.model.unfreeze_last_n_blocks)
-    p.add_argument("--warmup_epochs", type=int, default=2)
+    p.add_argument("--warmup_epochs", type=int, default=cfg.training.warmup_epochs)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--results_dir", default=None)

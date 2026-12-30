@@ -135,20 +135,42 @@ def compute_calibration_metrics(
     return {"ece": float(ece), "mce": float(mce), "brier_score": brier}
 
 def fit_temperature_scaling(val_logits: np.ndarray, val_labels: np.ndarray) -> float:
+    temp, _ = fit_temperature_scaling_with_status(val_logits, val_labels)
+    return temp
+
+def fit_temperature_scaling_with_status(
+    val_logits: np.ndarray,
+    val_labels: np.ndarray,
+    max_iter: int = 100,
+) -> Tuple[float, bool]:
+    """Fit a strictly positive temperature T > 0 on validation logits (Guo et al., 2017).
+
+    Returns (temperature, converged). If LBFGS diverges or produces a non-finite
+    or degenerate temperature, returns converged=False.
+    """
     logits_t = torch.tensor(val_logits, dtype=torch.float32)
     labels_t = torch.tensor(val_labels, dtype=torch.long)
     log_temp = nn.Parameter(torch.zeros(1))
-    optimizer = torch.optim.LBFGS([log_temp], lr=0.01, max_iter=100)
+    optimizer = torch.optim.LBFGS([log_temp], lr=0.01, max_iter=max_iter)
+
+    init_loss = float(F.cross_entropy(logits_t, labels_t).item())
 
     def closure():
         optimizer.zero_grad()
-        temp = torch.exp(log_temp)
+        temp = torch.exp(log_temp.clamp(-5.0, 5.0))
         loss = F.cross_entropy(logits_t / temp, labels_t)
         loss.backward()
         return loss
 
     optimizer.step(closure)
-    return float(torch.exp(log_temp).item())
+    raw_log_t = float(log_temp.detach().item())
+    if not np.isfinite(raw_log_t):
+        return 1.0, False
+
+    temp = float(torch.exp(log_temp.detach().clamp(-5.0, 5.0)).item())
+    final_loss = float(F.cross_entropy(logits_t / temp, labels_t).item())
+    converged = bool(np.isfinite(final_loss) and final_loss <= init_loss + 1e-6 and 0.01 <= temp <= 100.0)
+    return temp, converged
 
 def apply_temperature(logits: np.ndarray, temperature: float) -> np.ndarray:
     scaled = torch.tensor(logits / max(temperature, 1e-6), dtype=torch.float32)

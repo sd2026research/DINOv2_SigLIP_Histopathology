@@ -28,3 +28,6 @@ tqdm>=4.65.0
 optuna>=3.4.0
 plotly>=5.18.0
 
+# Compute & FLOPs benchmarking
+fvcore>=0.1.5
+

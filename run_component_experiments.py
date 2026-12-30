@@ -1,6 +1,7 @@
 import argparse
 import json
 from pathlib import Path
+from typing import Dict
 
 import pandas as pd
 import torch
@@ -8,24 +9,38 @@ import torch
 from config import cfg
 from data.dataset import get_dataloaders
 from evaluation.metrics import (
+    apply_temperature,
     compute_calibration_metrics,
     compute_classification_metrics,
+    fit_temperature_scaling_with_status,
     run_inference,
 )
 from models import (
     COMPONENT_PAIRS,
     DINOV2_COMPONENT_CONFIGS,
     SIGLIP_COMPONENT_CONFIGS,
+    build_baseline_model,
     build_component_variant,
 )
 from utils.trainer import fit_model, set_seed
 
+ALL_CONFIG_CHOICES = ["A1", "A2", "B1", "B2", "C1", "C2", "D0", "D3", "D6", "D9", "D12"]
+DEPTH_MAP: Dict[str, int] = {"D0": 0, "D3": 3, "D6": 6, "D9": 9, "D12": 12}
+
+
 def parse_args():
-    p = argparse.ArgumentParser(description="Run A/B/C component-level ablation experiments")
+    p = argparse.ArgumentParser(
+        description="Run A/B/C component ablations and 0/3/6/9/12-block depth sweep (Tables 7-9)"
+    )
     p.add_argument("--model", required=True, choices=["dinov2", "siglip"])
     p.add_argument("--data_dir", required=True, help="Root dataset directory")
-    p.add_argument("--configs", nargs="+", default=["A1", "A2", "B1", "B2", "C1", "C2"],
-                   choices=["A1", "A2", "B1", "B2", "C1", "C2"])
+    p.add_argument(
+        "--configs",
+        nargs="+",
+        default=["A1", "A2", "B1", "B2", "C1", "C2"],
+        choices=ALL_CONFIG_CHOICES,
+        help="Component configs (A1-C2) and optional depth configs (D0, D3, D6, D9, D12)",
+    )
     p.add_argument("--params", default=None, help="Optional Optuna best_params.json")
     p.add_argument("--epochs", type=int, default=cfg.training.epochs)
     p.add_argument("--batch_size", type=int, default=cfg.training.batch_size)
@@ -35,8 +50,33 @@ def parse_args():
     p.add_argument("--seed", type=int, default=cfg.training.seed)
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--results_dir", default=None)
+    p.add_argument("--no_temp_scale", action="store_true", help="Disable post-hoc temperature scaling")
     p.add_argument("--skip_existing", action="store_true")
     return p.parse_args()
+
+
+def _build_variant_or_depth(model_family: str, config_id: str, dropout_rate: float):
+    if config_id in DEPTH_MAP:
+        n_blocks = DEPTH_MAP[config_id]
+        strategy = "frozen" if n_blocks == 0 else "partial"
+        return build_baseline_model(
+            model_family=model_family,
+            num_classes=cfg.data.num_classes,
+            hidden_dim=cfg.model.hidden_dim,
+            dropout_rate=dropout_rate,
+            finetune_strategy=strategy,
+            unfreeze_last_n_blocks=n_blocks,
+            pretrained=True,
+        )
+    return build_component_variant(
+        model_family=model_family,
+        config_id=config_id,
+        num_classes=cfg.data.num_classes,
+        hidden_dim=cfg.model.hidden_dim,
+        dropout_rate=dropout_rate,
+        pretrained=True,
+    )
+
 
 def main():
     args = parse_args()
@@ -81,16 +121,16 @@ def main():
             print(f"[{cid}] Loaded existing results from {res_json}")
             continue
 
-        print(f"\n{'=' * 70}\nRunning {args.model.upper()} [{cid}]: {config_map[cid]['description']}\n{'=' * 70}")
+        if cid in DEPTH_MAP:
+            comp_name = "C_finetune_depth_sweep"
+            desc = f"{args.model.upper()} {cid}: {DEPTH_MAP[cid]} trainable transformer blocks"
+        else:
+            comp_name = config_map[cid]["component"]
+            desc = config_map[cid]["description"]
+
+        print(f"\n{'=' * 70}\nRunning {desc}\n{'=' * 70}")
         set_seed(args.seed)
-        model = build_component_variant(
-            model_family=args.model,
-            config_id=cid,
-            num_classes=cfg.data.num_classes,
-            hidden_dim=cfg.model.hidden_dim,
-            dropout_rate=dropout_rate,
-            pretrained=True,
-        )
+        model = _build_variant_or_depth(args.model, cid, dropout_rate)
 
         ckpt_path = ckpt_dir / f"{cid}_best.pth"
         curves_path = out_dir / "curves" / f"{cid}_curves.png"
@@ -113,23 +153,40 @@ def main():
             title=f"{args.model.upper()} {cid} Training Curves",
         )
 
-        y_true, y_pred, y_probs, _ = run_inference(model, loaders["test"], device=args.device)
+        y_true, y_pred, y_probs, y_logits = run_inference(model, loaders["test"], device=args.device)
         cls_m = compute_classification_metrics(y_true, y_pred, y_probs, num_classes=cfg.data.num_classes)
-        cal_m = compute_calibration_metrics(y_true, y_probs, n_bins=cfg.evaluation.n_calibration_bins)
+        cal_before = compute_calibration_metrics(y_true, y_probs, n_bins=cfg.evaluation.n_calibration_bins)
+
+        temperature = 1.0
+        temp_converged = False
+        cal_after = None
+        if not args.no_temp_scale:
+            val_true, _, _, val_logits = run_inference(model, loaders["val"], device=args.device)
+            temperature, temp_converged = fit_temperature_scaling_with_status(val_logits, val_true)
+            probs_scaled = apply_temperature(y_logits, temperature)
+            cal_after = compute_calibration_metrics(
+                y_true, probs_scaled, n_bins=cfg.evaluation.n_calibration_bins
+            )
 
         row = {
             "config_id": cid,
-            "component": config_map[cid]["component"],
-            "description": config_map[cid]["description"],
+            "component": comp_name,
+            "description": desc,
             "accuracy_pct": 100.0 * cls_m["accuracy"],
             "auc_pct": 100.0 * cls_m["auc_macro"],
             "f1_pct": 100.0 * cls_m["f1_macro"],
             "precision_pct": 100.0 * cls_m["precision_macro"],
             "recall_pct": 100.0 * cls_m["recall_macro"],
             "specificity_pct": 100.0 * cls_m["specificity_macro"],
-            "ece": cal_m["ece"],
-            "mce": cal_m["mce"],
-            "brier_score": cal_m["brier_score"],
+            "ece": cal_before["ece"],
+            "mce": cal_before["mce"],
+            "brier_score": cal_before["brier_score"],
+            "temperature": temperature,
+            "temperature_converged": temp_converged,
+            "ece_after_ts": cal_after["ece"] if cal_after else None,
+            "mce_after_ts": cal_after["mce"] if cal_after else None,
+            "brier_after_ts": cal_after["brier_score"] if cal_after else None,
+            "training_time_min": round(float(getattr(model, "_last_training_time_min", 0.0)), 2),
         }
         records[cid] = row
         with open(res_json, "w", encoding="utf-8") as f:
@@ -156,6 +213,7 @@ def main():
         pd.DataFrame(delta_rows).to_csv(out_dir / "component_deltas.csv", index=False)
 
     print(f"\nComponent experiments saved to: {out_dir}")
+
 
 if __name__ == "__main__":
     main()

@@ -150,7 +150,11 @@ class EvaluationConfig:
     n_bootstrap: int = 2000
     umap_n_neighbors: int = 15
     umap_min_dist: float = 0.1
-    tsne_perplexity: int = 40
+    umap_grid: List[tuple] = field(default_factory=lambda: [(10, 0.05), (15, 0.1), (30, 0.3)])
+    umap_seeds: List[int] = field(default_factory=lambda: [42, 123, 999])
+    tsne_perplexity: int = 30
+    tsne_perplexities: List[int] = field(default_factory=lambda: [15, 30, 50])
+    trustworthiness_n_neighbors: int = 15
 
 @dataclass
 class ExplainabilityConfig:
