@@ -23,7 +23,6 @@ def parse_args():
     p.add_argument("--batch_size", type=int, default=cfg.training.batch_size)
     p.add_argument("--num_workers", type=int, default=cfg.data.num_workers)
     p.add_argument("--n_blocks", type=int, default=cfg.model.unfreeze_last_n_blocks)
-    p.add_argument("--warmup_epochs", type=int, default=cfg.training.warmup_epochs)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--results_dir", default=None)
@@ -36,22 +35,26 @@ def main():
     results_dir = Path(args.results_dir or f"results/optuna/{args.model}")
     results_dir.mkdir(parents=True, exist_ok=True)
 
-    loaders = get_dataloaders(
-        data_dir=args.data_dir,
-        model_family=args.model,
-        image_size=cfg.data.image_size,
-        batch_size=args.batch_size,
-        num_workers=args.num_workers,
-        seed=args.seed,
-    )
-
     def objective(trial: optuna.Trial) -> float:
-        set_seed(args.seed)
+        trial_seed = args.seed + trial.number
+        set_seed(trial_seed)
+
+        # Keep this order: it determines the values sampled for a given seed.
         backbone_lr = trial.suggest_float("backbone_lr", 1e-6, 1e-4, log=True)
         head_lr = trial.suggest_float("head_lr", 1e-4, 1e-2, log=True)
         weight_decay = trial.suggest_float("weight_decay", 1e-4, 1e-1, log=True)
         dropout_rate = trial.suggest_float("dropout_rate", 0.1, 0.5)
+        warmup_epochs = trial.suggest_int("warmup_epochs", 3, 10)
         label_smoothing = trial.suggest_float("label_smoothing", 0.05, 0.2)
+
+        loaders = get_dataloaders(
+            data_dir=args.data_dir,
+            model_family=args.model,
+            image_size=cfg.data.image_size,
+            batch_size=args.batch_size,
+            num_workers=args.num_workers,
+            seed=trial_seed,
+        )
 
         model = build_baseline_model(
             model_family=args.model,
@@ -68,7 +71,7 @@ def main():
             weight_decay=weight_decay,
         )
         scheduler = WarmupCosineScheduler(
-            optimizer, warmup_epochs=args.warmup_epochs, total_epochs=args.trial_epochs
+            optimizer, warmup_epochs=warmup_epochs, total_epochs=args.trial_epochs
         )
         criterion = nn.CrossEntropyLoss(label_smoothing=label_smoothing)
         scaler = torch.amp.GradScaler("cuda") if args.device.startswith("cuda") else None
@@ -83,7 +86,7 @@ def main():
             val_metrics = validate_one_epoch(model, loaders["val"], criterion, args.device)
             best_val_auc = max(best_val_auc, val_metrics["auc"])
 
-            trial.report(val_metrics["auc"], step=epoch)
+            trial.report(val_metrics["auc"], step=epoch + 1)
             if trial.should_prune():
                 raise optuna.TrialPruned()
 
@@ -93,7 +96,7 @@ def main():
         study_name=f"{args.model}_lung_histopathology",
         direction="maximize",
         sampler=TPESampler(seed=args.seed),
-        pruner=MedianPruner(n_startup_trials=5, n_warmup_steps=3),
+        pruner=MedianPruner(n_startup_trials=5, n_warmup_steps=5),
     )
     study.optimize(objective, n_trials=args.n_trials)
 
