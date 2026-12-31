@@ -108,7 +108,7 @@ class TrainingConfig:
 
     optimizer: str = "adamw"
     scheduler: str = "cosine"
-    warmup_epochs: int = 3
+    warmup_epochs: int = 5
     min_lr: float = 1e-7
 
     use_class_weights: bool = False
